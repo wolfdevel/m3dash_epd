@@ -1,0 +1,6 @@
+// Vorlage: als m3dash_epd_cfg.h in denselben Ordner kopieren und ausfüllen.
+// m3dash_epd_cfg.h steht in .gitignore und landet nicht auf GitHub.
+#pragma once
+
+// Adresse aus der Vorschau-Seite des E-Paper-Dashboards in m3dash (als Admin angemeldet), mit .bin am Ende
+const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN";

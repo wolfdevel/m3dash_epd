@@ -24,13 +24,19 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <GxEPD2_BW.h>
-#include "cy_wifi_cfg.h"
+#include "cy_wifi_cfg.h"   // WLAN-Zugangsdaten: wifi_ssid, wifi_pass (eigene Datei, nicht im Repository)
+
+// Adresse des Bildes mit Token: eigene Datei m3dash_epd_cfg.h im Sketch-Ordner, Git ignoriert sie.
+// Anlegen: m3dash_epd_cfg.h.example nach m3dash_epd_cfg.h kopieren und ausfüllen.
+#if __has_include("m3dash_epd_cfg.h")
+#include "m3dash_epd_cfg.h"
+#else
+#error "m3dash_epd_cfg.h fehlt: m3dash_epd_cfg.h.example kopieren, umbenennen und BILD_URL eintragen"
+#endif
 
 // ---- Einstellungen ------------------------------------------------------------------------
 const char* WLAN_SSID     = wifi_ssid;
 const char* WLAN_PASSWORT = wifi_pass;
-// Adresse aus der Vorschau-Seite des Dashboards (als Admin angemeldet) kopieren, mit .bin am Ende:
-const char* BILD_URL      = "http://192.168.0.209:9090/epaper/weather-epd.bin?token=c7ed9a4342fd1bfd85fcca655144679c";
 const uint32_t SCHLAF_MINUTEN = 5;   // wie oft das Bild geholt wird
 
 // Display-Typ: Waveshare 4,2" gibt es in zwei Versionen. Steht auf der Rückseite "V2" oder ist es
