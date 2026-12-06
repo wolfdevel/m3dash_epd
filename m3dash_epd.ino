@@ -24,12 +24,13 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <GxEPD2_BW.h>
+#include "cy_wifi_cfg.h"
 
 // ---- Einstellungen ------------------------------------------------------------------------
-const char* WLAN_SSID     = "MEIN-WLAN";
-const char* WLAN_PASSWORT = "geheim";
+const char* WLAN_SSID     = wifi_ssid;
+const char* WLAN_PASSWORT = wifi_pass;
 // Adresse aus der Vorschau-Seite des Dashboards (als Admin angemeldet) kopieren, mit .bin am Ende:
-const char* BILD_URL      = "http://192.168.1.10:8080/epaper/epaper.bin?token=HIER-DEIN-TOKEN";
+const char* BILD_URL      = "http://192.168.0.209:9090/epaper/weather-epd.bin?token=c7ed9a4342fd1bfd85fcca655144679c";
 const uint32_t SCHLAF_MINUTEN = 5;   // wie oft das Bild geholt wird
 
 // Display-Typ: Waveshare 4,2" gibt es in zwei Versionen. Steht auf der Rückseite "V2" oder ist es
