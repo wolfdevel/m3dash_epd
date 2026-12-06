@@ -1,14 +1,15 @@
 /*
   m3dash E-Paper-Client für Wemos/LOLIN D1 mini (ESP8266) + Waveshare 4,2" (400x300, schwarz/weiß)
 
-  Holt /epaper/<kurzname>.bin vom m3dash, schreibt es in den Speicher des Displays und schläft dann.
+  Holt alle paar Minuten /epaper/<kurzname>.bin vom m3dash und schreibt es in den Speicher des Displays.
+  Der D1 mini läuft dauerhaft (kein Deep Sleep, keine Brücke D0-RST nötig).
   Das Bild wird in kleinen Stücken (20 Zeilen) übertragen, der D1 mini braucht also keinen 15-KB-Puffer.
   Hat sich das Bild nicht geändert (ETag gleich), antwortet m3dash mit 304 und das Display bleibt, wie es ist.
 
   Bibliotheken (Arduino-IDE, Bibliotheksverwalter): "GxEPD2" von Jean-Marc Zingg (installiert Adafruit GFX mit)
   Board: "LOLIN(WEMOS) D1 R2 & mini" (ESP8266-Boardpaket)
 
-  Verdrahtung (Standard von GxEPD2 für ESP8266):
+  Verdrahtung:
     Display  D1 mini
     VCC      3V3
     GND      G
@@ -17,9 +18,7 @@
     CS       D8
     DC       D3
     RST      D4
-    BUSY     D2
-  Für Deep Sleep zusätzlich D0 mit RST des D1 mini verbinden (sonst wacht er nicht auf).
-  Hinweis: Zum Flashen die Brücke D0-RST kurz trennen, falls das Hochladen hängt.
+    BUSY     D6
 */
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
@@ -37,27 +36,34 @@
 // ---- Einstellungen ------------------------------------------------------------------------
 const char* WLAN_SSID     = wifi_ssid;
 const char* WLAN_PASSWORT = wifi_pass;
-const uint32_t SCHLAF_MINUTEN = 5;   // wie oft das Bild geholt wird
+const uint32_t INTERVALL_MINUTEN = 5;   // wie oft das Bild geholt wird
 
 // Display-Typ: Waveshare 4,2" gibt es in zwei Versionen. Steht auf der Rückseite "V2" oder ist es
 // ein neueres Modul, die zweite Zeile nehmen, sonst die erste.
-GxEPD2_BW<GxEPD2_420, 8> display(GxEPD2_420(/*CS=D8*/ SS, /*DC=D3*/ 0, /*RST=D4*/ 2, /*BUSY=D2*/ 4));
-// GxEPD2_BW<GxEPD2_420_GDEY042T81, 8> display(GxEPD2_420_GDEY042T81(/*CS=D8*/ SS, /*DC=D3*/ 0, /*RST=D4*/ 2, /*BUSY=D2*/ 4));
+GxEPD2_BW<GxEPD2_420, 8> display(GxEPD2_420(/*CS=D8*/ SS, /*DC=D3*/ 0, /*RST=D4*/ 2, /*BUSY=D6*/ 12));
+// GxEPD2_BW<GxEPD2_420_GDEY042T81, 8> display(GxEPD2_420_GDEY042T81(/*CS=D8*/ SS, /*DC=D3*/ 0, /*RST=D4*/ 2, /*BUSY=D6*/ 12));
 // ------------------------------------------------------------------------------------------
 
 const int BREITE = 400, HOEHE = 300;
 const int BYTES_JE_ZEILE = BREITE / 8;   // 50
 const int ZEILEN_JE_STUECK = 20;         // 20 x 50 = 1000 Byte Puffer
 
-// ETag des zuletzt gezeigten Bildes; liegt im RTC-Speicher und übersteht so den Deep Sleep
-struct RtcDaten { uint32_t magic; char etag[40]; };
-RtcDaten rtc;
-const uint32_t MAGIC = 0x6D336470;  // "m3dp"
+String etag;                 // ETag des zuletzt gezeigten Bildes
+unsigned long letzterAbruf = 0;
+bool ersterAbruf = true;
 
-void schlafen() {
-  display.hibernate();
-  WiFi.disconnect(true);
-  ESP.deepSleep(SCHLAF_MINUTEN * 60ULL * 1000000ULL);
+bool wlanVerbinden() {
+  if (WiFi.status() == WL_CONNECTED) return true;
+  Serial.println("Verbinde WLAN ...");
+  WiFi.begin(WLAN_SSID, WLAN_PASSWORT);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED) {
+    if (millis() - start > 20000) { Serial.println("WLAN nicht erreichbar"); return false; }
+    delay(200);
+  }
+  Serial.print("WLAN verbunden, IP ");
+  Serial.println(WiFi.localIP());
+  return true;
 }
 
 bool liesGenau(WiFiClient* s, uint8_t* ziel, size_t anzahl) {
@@ -70,20 +76,8 @@ bool liesGenau(WiFiClient* s, uint8_t* ziel, size_t anzahl) {
   return gelesen == anzahl;
 }
 
-void setup() {
-  Serial.begin(115200);
-  Serial.println();
-
-  ESP.rtcUserMemoryRead(0, (uint32_t*)&rtc, sizeof(rtc));
-  if (rtc.magic != MAGIC) { rtc.magic = MAGIC; rtc.etag[0] = 0; }
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WLAN_SSID, WLAN_PASSWORT);
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED) {
-    if (millis() - start > 20000) { Serial.println("WLAN nicht erreichbar"); schlafen(); }
-    delay(200);
-  }
+void bildHolen() {
+  if (!wlanVerbinden()) return;
 
   WiFiClient client;
   HTTPClient http;
@@ -91,13 +85,11 @@ void setup() {
   http.begin(client, BILD_URL);
   const char* kopf[] = {"ETag"};
   http.collectHeaders(kopf, 1);
-  if (rtc.etag[0]) http.addHeader("If-None-Match", rtc.etag);
+  if (etag.length()) http.addHeader("If-None-Match", etag);
 
   int code = http.GET();
   Serial.printf("HTTP %d\n", code);
   if (code == 200 && http.getSize() == BYTES_JE_ZEILE * HOEHE) {
-    // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
-    display.init(115200, true, 2, false);
     WiFiClient* stream = http.getStreamPtr();
     static uint8_t puffer[BYTES_JE_ZEILE * ZEILEN_JE_STUECK];
     bool ok = true;
@@ -108,8 +100,8 @@ void setup() {
     }
     if (ok) {
       display.refresh(false);  // ganzes Display neu zeichnen
-      strlcpy(rtc.etag, http.header("ETag").c_str(), sizeof(rtc.etag));
-      ESP.rtcUserMemoryWrite(0, (uint32_t*)&rtc, sizeof(rtc));
+      display.powerOff();      // Panel ausschalten, das Bild bleibt stehen
+      etag = http.header("ETag");
       Serial.println("Bild aktualisiert");
     } else {
       Serial.println("Übertragung abgebrochen");
@@ -123,7 +115,22 @@ void setup() {
                   http.getSize(), BYTES_JE_ZEILE * HOEHE);
   }
   http.end();
-  schlafen();
 }
 
-void loop() {}
+void setup() {
+  Serial.begin(115200);
+  Serial.println();
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
+  display.init(115200, true, 2, false);
+}
+
+void loop() {
+  if (ersterAbruf || millis() - letzterAbruf >= INTERVALL_MINUTEN * 60UL * 1000UL) {
+    ersterAbruf = false;
+    letzterAbruf = millis();
+    bildHolen();
+  }
+  delay(1000);
+}
