@@ -7,10 +7,12 @@ Luftdruck per MQTT. Der D1 mini läuft dauerhaft (kein Deep Sleep).
 
 - Das Bild kommt in Stücken zu 20 Zeilen und geht direkt in den Display-Speicher (kein 15-KB-Puffer nötig).
 - m3dash liefert ein ETag. Ist das Bild unverändert, antwortet der Server mit 304 und das Display zeichnet nicht neu.
-- MQTT (retained): `<topic>/temperature` (°C), `/humidity` (%), `/pressure` (hPa) und `/status`
-  (`online`, beim Verbindungsabbruch `offline` per Last Will). `<topic>` ist die Client-ID
-  `m3dash_epd-<Chip-ID>` (passt zu Brokern, die Geräten nur ihr eigenes Topic erlauben). Sie steht beim Start
-  im seriellen Monitor. Mit `MQTT_TOPIC` in `m3dash_epd_cfg.h` lässt sich das Topic übersteuern.
+- MQTT: alle `SENSOR_SEKUNDEN` ein JSON wie bei Tasmota an `<topic>/tele/SENSOR`:
+  `{"Time":"2026-12-06T12:40:00","BME280":{"Temperature":21.3,"Humidity":45.2,"DewPoint":9.1,"Pressure":1013.2},"PressureUnit":"hPa","TempUnit":"C"}`.
+  Dazu `<topic>/status` (`online`, beim Verbindungsabbruch `offline` per Last Will, retained).
+  `<topic>` ist die Client-ID `m3dash_epd-<Chip-ID>` (passt zu Brokern, die Geräten nur ihr eigenes Topic
+  erlauben). Sie steht beim Start im seriellen Monitor. Mit `MQTT_TOPIC` in `m3dash_epd_cfg.h` lässt sich das
+  Topic übersteuern. Die Uhrzeit für `Time` kommt per NTP (`NTP_SERVER`, `ZEITZONE`, Standard Europe/Vienna).
 
 ## Einrichten
 
@@ -50,4 +52,4 @@ Klonen dieses Repositorys automatisch.
 
 Das Layout des Bildes (Werte, Symbole, Verläufe, Glättung) wird in m3dash im Block `"epaper"` des Dashboards
 festgelegt, siehe README von m3dash, Abschnitt „E-Paper-Display mit ESP32“. Die BME280-Werte kann man dort
-direkt als `value` mit `"topic": "m3dash_epd-<Chip-ID>/temperature"` anzeigen.
+direkt als `value` anzeigen, z.B. `"topic": "m3dash_epd-<Chip-ID>/tele/SENSOR", "json_path": "BME280.Temperature"`.
