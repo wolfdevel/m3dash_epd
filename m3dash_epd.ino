@@ -5,8 +5,10 @@
   - Holt alle INTERVALL_MINUTEN /epaper/<kurzname>.bin vom m3dash und schreibt es in den Speicher des Displays.
     Das Bild kommt in Stücken zu 20 Zeilen, der D1 mini braucht also keinen 15-KB-Puffer. Hat sich das Bild
     nicht geändert (ETag gleich), antwortet m3dash mit 304 und das Display bleibt, wie es ist.
-  - Liest alle SENSOR_SEKUNDEN den BME280 und sendet die Werte per MQTT (retained) an
-    <topic>/temperature, /humidity, /pressure. <topic>/status ist "online" bzw. "offline" (Last Will).
+  - Liest alle SENSOR_SEKUNDEN den BME280 und sendet die Werte als JSON wie Tasmota an <topic>/tele/SENSOR:
+      {"Time":"2026-12-06T12:40:00","BME280":{"Temperature":21.3,"Humidity":45.2,"DewPoint":9.1,
+       "Pressure":1013.2},"PressureUnit":"hPa","TempUnit":"C"}
+    <topic>/status ist "online" bzw. "offline" (Last Will).
     <topic> ist die MQTT-Client-ID "m3dash_epd-<Chip-ID>" (steht beim Start im seriellen Monitor),
     außer MQTT_TOPIC ist in m3dash_epd_cfg.h gesetzt.
   - Läuft dauerhaft (kein Deep Sleep), WLAN und MQTT verbinden sich bei Abbruch neu.
@@ -39,6 +41,7 @@
 #include <Wire.h>
 #include <Adafruit_BME280.h>
 #include <PubSubClient.h>
+#include <time.h>
 #include "cy_wifi_cfg.h"
 #include "cy_mqtt3_cfg.h"
 
@@ -57,6 +60,12 @@
 #endif
 #ifndef MQTT_PORT
 #define MQTT_PORT 1883
+#endif
+#ifndef ZEITZONE
+#define ZEITZONE "CET-1CEST,M3.5.0,M10.5.0/3"   // Europe/Vienna, für "Time" im JSON
+#endif
+#ifndef NTP_SERVER
+#define NTP_SERVER "pool.ntp.org"
 #endif
 #ifndef HOEHE_UEBER_MEER
 #define HOEHE_UEBER_MEER 0           // Meter; > 0 rechnet den Luftdruck auf Meereshöhe um
@@ -112,14 +121,6 @@ void mqttVerbinden() {
   }
 }
 
-void senden(const char* name, float wert, int stellen) {
-  char text[16];
-  String topic = basisTopic + "/" + name;
-  dtostrf(wert, 1, stellen, text);
-  mqtt.publish(topic.c_str(), text, true);
-  Serial.printf("  %s = %s\n", topic.c_str(), text);
-}
-
 // --- BME280 --------------------------------------------------------------------------------
 void sensorSenden() {
   if (!bmeOk) return;
@@ -128,10 +129,24 @@ void sensorSenden() {
   float p = bme.readPressure() / 100.0F;  // hPa
   if (isnan(t) || isnan(h) || isnan(p)) { Serial.println("BME280 liefert keine Werte"); return; }
   if (HOEHE_UEBER_MEER > 0) p = p / pow(1.0 - HOEHE_UEBER_MEER / 44330.0, 5.255);
+  // Taupunkt (Magnus-Formel), wie Tasmota ihn mitschickt
+  float g = log(h / 100.0) + 17.62 * t / (243.12 + t);
+  float tp = 243.12 * g / (17.62 - g);
   if (!mqtt.connected()) { Serial.println("BME280 gelesen, MQTT nicht verbunden"); return; }
-  senden("temperature", t, 1);
-  senden("humidity", h, 1);
-  senden("pressure", p, 1);
+
+  char zeit[24] = "";
+  time_t jetzt = time(nullptr);
+  if (jetzt > 1600000000) {  // Uhr per NTP gestellt
+    strftime(zeit, sizeof(zeit), "%Y-%m-%dT%H:%M:%S", localtime(&jetzt));
+  }
+  char json[256];
+  snprintf(json, sizeof(json),
+           "{\"Time\":\"%s\",\"BME280\":{\"Temperature\":%.1f,\"Humidity\":%.1f,\"DewPoint\":%.1f,"
+           "\"Pressure\":%.1f},\"PressureUnit\":\"hPa\",\"TempUnit\":\"C\"}",
+           zeit, t, h, tp, p);
+  String topic = basisTopic + "/tele/SENSOR";
+  mqtt.publish(topic.c_str(), json);
+  Serial.printf("  %s %s\n", topic.c_str(), json);
 }
 
 // --- Bild vom m3dash -----------------------------------------------------------------------
@@ -204,6 +219,8 @@ void setup() {
 #endif
   Serial.printf("MQTT-Client-ID %s, Topic %s/...\n", clientId.c_str(), basisTopic.c_str());
   mqtt.setServer(mqtt_server, MQTT_PORT);
+  mqtt.setBufferSize(512);              // Platz für das JSON
+  configTime(ZEITZONE, NTP_SERVER);     // Uhrzeit für "Time" im JSON
 
   // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
   display.init(115200, true, 2, false);

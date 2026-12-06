@@ -11,3 +11,5 @@ const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN"
 // #define MQTT_TOPIC   "sensor/wz"  // Basis-Topic übersteuern (Standard: Client-ID "m3dash_epd-<Chip-ID>")
 // #define MQTT_PORT      1883         // (1883)
 // #define HOEHE_UEBER_MEER 400        // Meter: Luftdruck auf Meereshöhe umrechnen (0 = aus)
+// #define NTP_SERVER   "pool.ntp.org"               // Zeitserver für "Time" im JSON
+// #define ZEITZONE     "CET-1CEST,M3.5.0,M10.5.0/3" // POSIX-Zeitzone (Europe/Vienna)
