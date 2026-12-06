@@ -26,8 +26,11 @@ Waveshare 4,2" E-Paper (400×300) an. Danach schläft er im Deep Sleep.
    | BUSY | D2 |
 
    Zusätzlich **D0 mit RST** des D1 mini verbinden, sonst wacht er aus dem Deep Sleep nicht auf.
-3. In `m3dash_epd.ino` oben WLAN-Name, Passwort und `BILD_URL` eintragen. Die URL steht auf der
-   Vorschau-Seite des E-Paper-Dashboards in m3dash (als Admin angemeldet), mit `.bin` am Ende.
+3. Zugangsdaten eintragen. Beide Dateien bleiben lokal, `.gitignore` hält sie aus dem Repository heraus:
+   - WLAN: `cy_wifi_cfg.h` mit `wifi_ssid` und `wifi_pass` (im Sketch-Ordner oder unter `~/Arduino/libraries`).
+   - Bildadresse: `m3dash_epd_cfg.h.example` nach `m3dash_epd_cfg.h` kopieren und `BILD_URL` eintragen. Die URL
+     steht auf der Vorschau-Seite des E-Paper-Dashboards in m3dash (als Admin angemeldet), mit `.bin` am Ende.
+     Fehlt die Datei, bricht das Kompilieren mit einem Hinweis ab.
 4. Display-Version wählen: Für ein älteres Waveshare-Modul bleibt die erste `display`-Zeile aktiv, bei „V2“
    bzw. neueren Modulen die zweite.
 5. Hochladen. Hängt das Hochladen, die Brücke D0–RST kurz lösen. Im seriellen Monitor (115200) erscheint
