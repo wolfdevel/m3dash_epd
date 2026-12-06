@@ -8,6 +8,6 @@ const char* BILD_URL = "http://SERVER:PORT/epaper/KURZNAME.bin?token=DEIN-TOKEN"
 // Optional: alles darunter darf fehlen, dann gelten die Standardwerte in Klammern
 #define INTERVALL_MINUTEN 5            // Bild alle x Minuten holen (5)
 #define SENSOR_SEKUNDEN   60           // BME280 alle x Sekunden lesen und senden (60)
-#define MQTT_TOPIC        "m3dash_epd" // Basis-Topic für temperature/humidity/pressure/status ("m3dash_epd")
+// #define MQTT_TOPIC   "sensor/wz"  // Basis-Topic übersteuern (Standard: Client-ID "m3dash_epd-<Chip-ID>")
 // #define MQTT_PORT      1883         // (1883)
 // #define HOEHE_UEBER_MEER 400        // Meter: Luftdruck auf Meereshöhe umrechnen (0 = aus)

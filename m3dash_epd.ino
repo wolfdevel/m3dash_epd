@@ -6,7 +6,9 @@
     Das Bild kommt in Stücken zu 20 Zeilen, der D1 mini braucht also keinen 15-KB-Puffer. Hat sich das Bild
     nicht geändert (ETag gleich), antwortet m3dash mit 304 und das Display bleibt, wie es ist.
   - Liest alle SENSOR_SEKUNDEN den BME280 und sendet die Werte per MQTT (retained) an
-    MQTT_TOPIC/temperature, /humidity, /pressure. MQTT_TOPIC/status ist "online" bzw. "offline" (Last Will).
+    <topic>/temperature, /humidity, /pressure. <topic>/status ist "online" bzw. "offline" (Last Will).
+    <topic> ist die MQTT-Client-ID "m3dash_epd-<Chip-ID>" (steht beim Start im seriellen Monitor),
+    außer MQTT_TOPIC ist in m3dash_epd_cfg.h gesetzt.
   - Läuft dauerhaft (kein Deep Sleep), WLAN und MQTT verbinden sich bei Abbruch neu.
 
   Bibliotheken (Arduino-IDE, Bibliotheksverwalter):
@@ -56,9 +58,6 @@
 #ifndef MQTT_PORT
 #define MQTT_PORT 1883
 #endif
-#ifndef MQTT_TOPIC
-#define MQTT_TOPIC "m3dash_epd"      // Basis-Topic, z.B. "sensor/wohnzimmer"
-#endif
 #ifndef HOEHE_UEBER_MEER
 #define HOEHE_UEBER_MEER 0           // Meter; > 0 rechnet den Luftdruck auf Meereshöhe um
 #endif
@@ -80,6 +79,8 @@ bool bmeOk = false;
 String etag;                             // ETag des zuletzt gezeigten Bildes
 unsigned long letztesBild = 0, letzterSensor = 0, letzterMqttVersuch = 0;
 bool ersterDurchlauf = true;
+String clientId;                         // "m3dash_epd-<Chip-ID>"
+String basisTopic;                       // Standard = clientId, sonst MQTT_TOPIC aus der Config
 
 // --- WLAN ----------------------------------------------------------------------------------
 bool wlanVerbinden() {
@@ -101,10 +102,10 @@ void mqttVerbinden() {
   if (mqtt.connected() || WiFi.status() != WL_CONNECTED) return;
   if (millis() - letzterMqttVersuch < 10000 && letzterMqttVersuch != 0) return;  // nicht im Dauerfeuer
   letzterMqttVersuch = millis();
-  String id = "m3dash_epd-" + String(ESP.getChipId(), HEX);
-  Serial.printf("Verbinde MQTT %s ...\n", mqtt_server);
-  if (mqtt.connect(id.c_str(), mqtt_user, mqtt_pass, MQTT_TOPIC "/status", 0, true, "offline")) {
-    mqtt.publish(MQTT_TOPIC "/status", "online", true);
+  String status = basisTopic + "/status";
+  Serial.printf("Verbinde MQTT %s als %s ...\n", mqtt_server, clientId.c_str());
+  if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass, status.c_str(), 0, true, "offline")) {
+    mqtt.publish(status.c_str(), "online", true);
     Serial.println("MQTT verbunden");
   } else {
     Serial.printf("MQTT fehlgeschlagen, Status %d\n", mqtt.state());
@@ -112,11 +113,11 @@ void mqttVerbinden() {
 }
 
 void senden(const char* name, float wert, int stellen) {
-  char topic[96], text[16];
-  snprintf(topic, sizeof(topic), "%s/%s", MQTT_TOPIC, name);
+  char text[16];
+  String topic = basisTopic + "/" + name;
   dtostrf(wert, 1, stellen, text);
-  mqtt.publish(topic, text, true);
-  Serial.printf("  %s = %s\n", topic, text);
+  mqtt.publish(topic.c_str(), text, true);
+  Serial.printf("  %s = %s\n", topic.c_str(), text);
 }
 
 // --- BME280 --------------------------------------------------------------------------------
@@ -195,6 +196,13 @@ void setup() {
   bmeOk = bme.begin(0x76, &Wire) || bme.begin(0x77, &Wire);  // je nach Modul 0x76 oder 0x77
   Serial.println(bmeOk ? "BME280 gefunden" : "BME280 nicht gefunden (Verdrahtung/Adresse prüfen)");
 
+  clientId = "m3dash_epd-" + String(ESP.getChipId(), HEX);
+#ifdef MQTT_TOPIC
+  basisTopic = MQTT_TOPIC;
+#else
+  basisTopic = clientId;               // der Broker erlaubt Schreiben nur unter der eigenen Client-ID
+#endif
+  Serial.printf("MQTT-Client-ID %s, Topic %s/...\n", clientId.c_str(), basisTopic.c_str());
   mqtt.setServer(mqtt_server, MQTT_PORT);
 
   // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
