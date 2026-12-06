@@ -6,6 +6,10 @@ Waveshare 4,2" E-Paper (400×300) an. Zusätzlich liest er einen BME280 und send
 Luftdruck per MQTT. Der D1 mini läuft dauerhaft (kein Deep Sleep).
 
 - Das Bild kommt in Stücken zu 20 Zeilen und geht direkt in den Display-Speicher (kein 15-KB-Puffer nötig).
+- Startmeldungen auf dem Display: Nach dem Einschalten zeigt das Display Zeile für Zeile Chip-ID, BME280, WLAN
+  (IP, Signal), MQTT und den Bildabruf, bis das erste Bild da ist. Fehler stehen im Klartext da (z.B.
+  „MQTT FEHLER, Status 5“ = nicht berechtigt, „Bild: HTTP 403, Token falsch“). Solange kein Bild kam, versucht
+  er es alle 30 Sekunden. Alles erscheint weiterhin auch im seriellen Monitor.
 - m3dash liefert ein ETag. Ist das Bild unverändert, antwortet der Server mit 304 und das Display zeichnet nicht neu.
 - MQTT: alle `SENSOR_SEKUNDEN` ein JSON wie bei Tasmota an `<topic>/tele/SENSOR`:
   `{"Time":"2026-12-06T12:40:00","BME280":{"Temperature":21.3,"Humidity":45.2,"DewPoint":9.1,"Pressure":1013.2},"PressureUnit":"hPa","TempUnit":"C"}`.

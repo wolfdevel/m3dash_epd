@@ -12,6 +12,8 @@
     <topic> ist die MQTT-Client-ID "m3dash_epd-<Chip-ID>" (steht beim Start im seriellen Monitor),
     außer MQTT_TOPIC ist in m3dash_epd_cfg.h gesetzt.
   - Läuft dauerhaft (kein Deep Sleep), WLAN und MQTT verbinden sich bei Abbruch neu.
+  - Beim Einschalten stehen die Startmeldungen (WLAN, BME280, MQTT, Bildabruf) auf dem Display, bis das erste
+    Bild da ist. So sieht man ohne serielle Konsole, ob alles verbunden ist. Seriell kommt alles weiterhin.
 
   Bibliotheken (Arduino-IDE, Bibliotheksverwalter):
     "GxEPD2" von Jean-Marc Zingg (installiert Adafruit GFX mit)
@@ -38,6 +40,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <GxEPD2_BW.h>
+#include <Fonts/FreeMono9pt7b.h>
 #include <Wire.h>
 #include <Adafruit_BME280.h>
 #include <PubSubClient.h>
@@ -91,18 +94,68 @@ bool ersterDurchlauf = true;
 String clientId;                         // "m3dash_epd-<Chip-ID>"
 String basisTopic;                       // Standard = clientId, sonst MQTT_TOPIC aus der Config
 
+// --- Startmeldungen: seriell und, bis das erste Bild da ist, auf dem Display -------------------
+const int LOG_ZEILEN = 15;               // 15 Zeilen à 19 px passen auf 300 px Höhe
+const int LOG_ZEICHEN = 35;              // FreeMono 9pt: 11 px je Zeichen, 400 px Breite
+String logZeilen[LOG_ZEILEN];
+int logAnzahl = 0;
+bool startPhase = true;                  // false, sobald das erste Bild angezeigt wurde
+bool logSchonGezeichnet = false;
+
+void logZeichnen() {
+  // erstes Mal voll, danach Teil-Aktualisierung (schnell, ohne Flackern)
+  if (logSchonGezeichnet) display.setPartialWindow(0, 0, display.width(), display.height());
+  else display.setFullWindow();
+  display.setFont(&FreeMono9pt7b);
+  display.setTextColor(GxEPD_BLACK);
+  display.firstPage();
+  do {
+    display.fillScreen(GxEPD_WHITE);
+    for (int i = 0; i < logAnzahl; i++) {
+      display.setCursor(4, 16 + i * 19);
+      display.print(logZeilen[i]);
+    }
+  } while (display.nextPage());
+  display.powerOff();
+  logSchonGezeichnet = true;
+}
+
+// Meldung seriell ausgeben und in der Startphase auch aufs Display (zeichnen=false: nur sammeln)
+void meldung(const String& text, bool zeichnen = true) {
+  Serial.println(text);
+  if (!startPhase) return;
+  if (logAnzahl == LOG_ZEILEN) {
+    for (int i = 1; i < LOG_ZEILEN; i++) logZeilen[i - 1] = logZeilen[i];
+    logAnzahl--;
+  }
+  // Display-Schrift kennt nur ASCII: Umlaute umschreiben
+  String z = text;
+  z.replace("ä", "ae"); z.replace("ö", "oe"); z.replace("ü", "ue");
+  z.replace("Ä", "Ae"); z.replace("Ö", "Oe"); z.replace("Ü", "Ue"); z.replace("ß", "ss");
+  logZeilen[logAnzahl++] = z.substring(0, LOG_ZEICHEN);
+  if (zeichnen) logZeichnen();
+}
+
+String ohneToken(const char* url) {        // Bildadresse ohne ?token=... für die Anzeige
+  String u = url;
+  int q = u.indexOf('?');
+  if (q >= 0) u = u.substring(0, q);
+  if (u.startsWith("http://")) u = u.substring(7);
+  return u;
+}
+
 // --- WLAN ----------------------------------------------------------------------------------
 bool wlanVerbinden() {
   if (WiFi.status() == WL_CONNECTED) return true;
-  Serial.println("Verbinde WLAN ...");
+  meldung(String("WLAN ") + wifi_ssid + " ...");
   WiFi.begin(wifi_ssid, wifi_pass);
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED) {
-    if (millis() - start > 20000) { Serial.println("WLAN nicht erreichbar"); return false; }
+    if (millis() - start > 20000) { meldung("WLAN FEHLER, neuer Versuch"); return false; }
     delay(200);
   }
-  Serial.print("WLAN verbunden, IP ");
-  Serial.println(WiFi.localIP());
+  meldung("WLAN ok, IP " + WiFi.localIP().toString(), false);
+  meldung("Signal " + String(WiFi.RSSI()) + " dBm");
   return true;
 }
 
@@ -112,12 +165,13 @@ void mqttVerbinden() {
   if (millis() - letzterMqttVersuch < 10000 && letzterMqttVersuch != 0) return;  // nicht im Dauerfeuer
   letzterMqttVersuch = millis();
   String status = basisTopic + "/status";
-  Serial.printf("Verbinde MQTT %s als %s ...\n", mqtt_server, clientId.c_str());
+  meldung(String("MQTT ") + mqtt_server + " ...", false);
   if (mqtt.connect(clientId.c_str(), mqtt_user, mqtt_pass, status.c_str(), 0, true, "offline")) {
     mqtt.publish(status.c_str(), "online", true);
-    Serial.println("MQTT verbunden");
+    meldung("MQTT ok");
   } else {
-    Serial.printf("MQTT fehlgeschlagen, Status %d\n", mqtt.state());
+    // 4 = Benutzer/Passwort falsch, 5 = nicht berechtigt, -2 = Broker nicht erreichbar
+    meldung("MQTT FEHLER, Status " + String(mqtt.state()));
   }
 }
 
@@ -170,6 +224,12 @@ void bildHolen() {
   http.collectHeaders(kopf, 1);
   if (etag.length()) http.addHeader("If-None-Match", etag);
 
+  if (startPhase) {
+    String u = ohneToken(BILD_URL);
+    int pfad = u.indexOf('/');
+    meldung("Bild von " + u.substring(0, pfad), false);
+    meldung("  " + u.substring(pfad) + " ...");
+  }
   int code = http.GET();
   Serial.printf("HTTP %d\n", code);
   if (code == 200 && http.getSize() == BYTES_JE_ZEILE * HOEHE) {
@@ -186,16 +246,22 @@ void bildHolen() {
       display.powerOff();      // Panel ausschalten, das Bild bleibt stehen
       etag = http.header("ETag");
       Serial.println("Bild aktualisiert");
+      startPhase = false;  // ab jetzt zeigt das Display das Dashboard
     } else {
-      Serial.println("Übertragung abgebrochen");
+      meldung("Bild: Übertragung abgebrochen");
     }
   } else if (code == 304) {
     Serial.println("Bild unverändert");
   } else if (code == 403) {
-    Serial.println("Token falsch oder fehlt");
+    meldung("Bild: HTTP 403, Token falsch");
+  } else if (code == 404) {
+    meldung("Bild: HTTP 404, Kurzname falsch");
   } else if (code == 200) {
-    Serial.printf("Falsche Bildgröße: %d Byte, erwartet %d (400x300, rotate beachten)\n",
-                  http.getSize(), BYTES_JE_ZEILE * HOEHE);
+    meldung("Bild: falsche Größe " + String(http.getSize()));
+  } else if (code < 0) {
+    meldung("Bild: m3dash nicht erreichbar");
+  } else {
+    meldung("Bild: HTTP " + String(code));
   }
   http.end();
 }
@@ -204,12 +270,8 @@ void bildHolen() {
 void setup() {
   Serial.begin(115200);
   Serial.println();
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-
-  Wire.begin(/*SDA=D2*/ 4, /*SCL=D1*/ 5);
-  bmeOk = bme.begin(0x76, &Wire) || bme.begin(0x77, &Wire);  // je nach Modul 0x76 oder 0x77
-  Serial.println(bmeOk ? "BME280 gefunden" : "BME280 nicht gefunden (Verdrahtung/Adresse prüfen)");
+  // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
+  display.init(115200, true, 2, false);
 
   clientId = "m3dash_epd-" + String(ESP.getChipId(), HEX);
 #ifdef MQTT_TOPIC
@@ -217,13 +279,20 @@ void setup() {
 #else
   basisTopic = clientId;               // der Broker erlaubt Schreiben nur unter der eigenen Client-ID
 #endif
-  Serial.printf("MQTT-Client-ID %s, Topic %s/...\n", clientId.c_str(), basisTopic.c_str());
+  meldung("m3dash_epd startet", false);
+  meldung("ID " + clientId, false);
+  Serial.printf("MQTT-Topic %s/...\n", basisTopic.c_str());
+
+  Wire.begin(/*SDA=D2*/ 4, /*SCL=D1*/ 5);
+  if (bme.begin(0x76, &Wire)) { bmeOk = true; meldung("BME280 ok (0x76)"); }
+  else if (bme.begin(0x77, &Wire)) { bmeOk = true; meldung("BME280 ok (0x77)"); }
+  else meldung("BME280 FEHLER: nicht gefunden");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   mqtt.setServer(mqtt_server, MQTT_PORT);
   mqtt.setBufferSize(512);              // Platz für das JSON
   configTime(ZEITZONE, NTP_SERVER);     // Uhrzeit für "Time" im JSON
-
-  // Waveshare-Module mit eigener Reset-Schaltung brauchen den kurzen Reset-Puls (2 ms, true)
-  display.init(115200, true, 2, false);
 }
 
 void loop() {
@@ -236,7 +305,9 @@ void loop() {
     letzterSensor = jetzt;
     sensorSenden();
   }
-  if (ersterDurchlauf || jetzt - letztesBild >= INTERVALL_MINUTEN * 60UL * 1000UL) {
+  // solange noch kein Bild da ist, alle 30 s neu versuchen, danach im eingestellten Intervall
+  unsigned long bildIntervall = startPhase ? 30000UL : INTERVALL_MINUTEN * 60UL * 1000UL;
+  if (ersterDurchlauf || jetzt - letztesBild >= bildIntervall) {
     letztesBild = jetzt;
     bildHolen();
   }
