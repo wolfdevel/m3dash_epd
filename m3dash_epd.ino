@@ -14,6 +14,10 @@
   - Läuft dauerhaft (kein Deep Sleep), WLAN und MQTT verbinden sich bei Abbruch neu.
   - Beim Einschalten stehen die Startmeldungen (WLAN, BME280, MQTT, Bildabruf) auf dem Display, bis das erste
     Bild da ist. So sieht man ohne serielle Konsole, ob alles verbunden ist. Seriell kommt alles weiterhin.
+  - OTA-Update über WLAN (Arduino-IDE: Werkzeuge -> Port -> Netzwerkport "m3dash-epd-<Chip-ID>").
+    Passwort aus cy_ota_cfg.h. Während des Updates zeigt das Display "OTA-Update" und einen Fortschrittsbalken
+    (alle OTA_SCHRITT_PROZENT per Teil-Aktualisierung), am Ende "fertig" bzw. den Fehler.
+    Flash Size muss Platz für OTA lassen: "4MB (FS:2MB OTA:~1019KB)".
 
   Bibliotheken (Arduino-IDE, Bibliotheksverwalter):
     "GxEPD2" von Jean-Marc Zingg (installiert Adafruit GFX mit)
@@ -35,12 +39,14 @@
   Eigene Dateien (nicht im Repository, siehe .gitignore):
     cy_wifi_cfg.h      wifi_ssid, wifi_pass
     cy_mqtt3_cfg.h     mqtt_server (#define), mqtt_user, mqtt_pass
+    cy_ota_cfg.h       ota_pass (Passwort für OTA-Updates; nicht nötig mit OTA_AKTIV 0)
     m3dash_epd_cfg.h   BILD_URL und Einstellungen, Vorlage: m3dash_epd_cfg.h.example
 */
 #include <ESP8266WiFi.h>
 #include <ESP8266HTTPClient.h>
 #include <GxEPD2_BW.h>
 #include <Fonts/FreeMono9pt7b.h>
+#include <Fonts/FreeMonoBold12pt7b.h>
 #include <Wire.h>
 #include <Adafruit_BME280.h>
 #include <PubSubClient.h>
@@ -73,6 +79,17 @@
 #ifndef HOEHE_UEBER_MEER
 #define HOEHE_UEBER_MEER 0           // Meter; > 0 rechnet den Luftdruck auf Meereshöhe um
 #endif
+#ifndef OTA_AKTIV
+#define OTA_AKTIV 1                  // 0 = ohne OTA-Update (dann ist cy_ota_cfg.h nicht nötig)
+#endif
+#ifndef OTA_SCHRITT_PROZENT
+#define OTA_SCHRITT_PROZENT 20       // Fortschritt am Display alle x Prozent auffrischen
+#endif
+
+#if OTA_AKTIV
+#include <ArduinoOTA.h>
+#include "cy_ota_cfg.h"              // const char* ota_pass = "...";
+#endif
 
 // Display-Typ: Waveshare 4,2" gibt es in zwei Versionen. Steht auf der Rückseite "V2" oder ist es
 // ein neueres Modul, die zweite Zeile nehmen, sonst die erste.
@@ -93,6 +110,8 @@ unsigned long letztesBild = 0, letzterSensor = 0, letzterMqttVersuch = 0;
 bool ersterDurchlauf = true;
 String clientId;                         // "m3dash_epd-<Chip-ID>"
 String basisTopic;                       // Standard = clientId, sonst MQTT_TOPIC aus der Config
+String hostname;                         // "m3dash-epd-<Chip-ID>" (Netzwerkport in der Arduino-IDE)
+unsigned long bildErzwingenUm = 0;       // nach einem OTA-Fehler das Dashboard wieder zeigen (millis), 0 = nein
 
 // --- Startmeldungen: seriell und, bis das erste Bild da ist, auf dem Display -------------------
 const int LOG_ZEILEN = 15;               // 15 Zeilen à 19 px passen auf 300 px Höhe
@@ -173,6 +192,87 @@ void mqttVerbinden() {
     // 4 = Benutzer/Passwort falsch, 5 = nicht berechtigt, -2 = Broker nicht erreichbar
     meldung("MQTT FEHLER, Status " + String(mqtt.state()));
   }
+}
+
+// --- OTA-Update ----------------------------------------------------------------------------
+#if OTA_AKTIV
+bool otaGestartet = false;               // ArduinoOTA.begin() erst, wenn das WLAN steht
+int otaSchritt = -1;                     // zuletzt gezeichneter Fortschritt (in OTA_SCHRITT_PROZENT)
+
+// OTA-Bildschirm zeichnen: Überschrift, Gerätename, Balken mit prozent, darunter eine Textzeile.
+// Teil-Aktualisierung über das ganze Display: kein Flackern, dauert unter einer Sekunde.
+void otaZeichnen(int prozent, const String& zeile) {
+  display.setPartialWindow(0, 0, display.width(), display.height());
+  display.setTextColor(GxEPD_BLACK);
+  const int bx = 40, by = 140, bb = 320, bh = 30;   // Balken
+  display.firstPage();
+  do {
+    display.fillScreen(GxEPD_WHITE);
+    display.setFont(&FreeMonoBold12pt7b);
+    display.setCursor(130, 70);
+    display.print("OTA-Update");
+    display.setFont(&FreeMono9pt7b);
+    display.setCursor(bx, 110);
+    display.print(hostname);
+    display.drawRect(bx, by, bb, bh, GxEPD_BLACK);
+    display.drawRect(bx + 1, by + 1, bb - 2, bh - 2, GxEPD_BLACK);
+    int voll = (bb - 8) * constrain(prozent, 0, 100) / 100;
+    if (voll > 0) display.fillRect(bx + 4, by + 4, voll, bh - 8, GxEPD_BLACK);
+    display.setCursor(bx, by + bh + 30);
+    display.print(String(prozent) + " %");
+    display.setCursor(bx, by + bh + 60);
+    display.print(zeile);
+  } while (display.nextPage());
+  display.powerOff();
+}
+
+void otaStarten() {
+  if (otaGestartet) return;
+  ArduinoOTA.setHostname(hostname.c_str());
+  ArduinoOTA.setPassword(ota_pass);
+  ArduinoOTA.onStart([]() {
+    Serial.println("OTA-Update startet");
+    otaSchritt = 0;
+    otaZeichnen(0, "wird geladen ...");
+  });
+  ArduinoOTA.onProgress([](unsigned int fertig, unsigned int gesamt) {
+    int prozent = gesamt ? (int)(fertig * 100ULL / gesamt) : 0;
+    int schritt = prozent / OTA_SCHRITT_PROZENT;
+    if (schritt <= otaSchritt || prozent >= 100) return;   // 100 % zeigt onEnd
+    otaSchritt = schritt;
+    Serial.printf("OTA %d %%\n", prozent);
+    otaZeichnen(schritt * OTA_SCHRITT_PROZENT, "wird geladen ...");
+  });
+  ArduinoOTA.onEnd([]() {
+    Serial.println("OTA-Update fertig, Neustart");
+    otaZeichnen(100, "fertig, Neustart ...");
+  });
+  ArduinoOTA.onError([](ota_error_t fehler) {
+    const char* text = "unbekannter Fehler";
+    switch (fehler) {
+      case OTA_AUTH_ERROR:    text = "Passwort falsch"; break;
+      case OTA_BEGIN_ERROR:   text = "kein Platz (Flash Size?)"; break;
+      case OTA_CONNECT_ERROR: text = "Verbindung fehlgeschlagen"; break;
+      case OTA_RECEIVE_ERROR: text = "Empfang abgebrochen"; break;
+      case OTA_END_ERROR:     text = "Abschluss fehlgeschlagen"; break;
+      default: break;
+    }
+    Serial.printf("OTA FEHLER %u: %s\n", fehler, text);
+    otaZeichnen(otaSchritt < 0 ? 0 : otaSchritt * OTA_SCHRITT_PROZENT, String("FEHLER: ") + text);
+    otaSchritt = -1;
+    bildErzwingenUm = millis() + 15000;   // Fehler 15 s stehen lassen, dann wieder das Dashboard
+    if (bildErzwingenUm == 0) bildErzwingenUm = 1;
+  });
+  ArduinoOTA.begin();
+  otaGestartet = true;
+  meldung("OTA bereit: " + hostname);
+}
+#endif
+
+void otaHandle() {
+#if OTA_AKTIV
+  if (otaGestartet) ArduinoOTA.handle();
+#endif
 }
 
 // --- BME280 --------------------------------------------------------------------------------
@@ -274,6 +374,11 @@ void setup() {
   display.init(115200, true, 2, false);
 
   clientId = "m3dash_epd-" + String(ESP.getChipId(), HEX);
+#ifdef OTA_HOSTNAME
+  hostname = OTA_HOSTNAME;
+#else
+  hostname = "m3dash-epd-" + String(ESP.getChipId(), HEX);   // Bindestriche: "_" ist im Hostnamen nicht erlaubt
+#endif
 #ifdef MQTT_TOPIC
   basisTopic = MQTT_TOPIC;
 #else
@@ -288,6 +393,7 @@ void setup() {
   else if (bme.begin(0x77, &Wire)) { bmeOk = true; meldung("BME280 ok (0x77)"); }
   else meldung("BME280 FEHLER: nicht gefunden");
 
+  WiFi.hostname(hostname);              // so heißt er auch im Router
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
   mqtt.setServer(mqtt_server, MQTT_PORT);
@@ -297,10 +403,21 @@ void setup() {
 
 void loop() {
   if (!wlanVerbinden()) { delay(5000); return; }
+#if OTA_AKTIV
+  otaStarten();
+#endif
+  otaHandle();
   mqttVerbinden();
   mqtt.loop();
+  otaHandle();
 
   unsigned long jetzt = millis();
+  // nach einem OTA-Fehler: Dashboard bzw. Startmeldungen wieder zeichnen
+  if (bildErzwingenUm && (long)(jetzt - bildErzwingenUm) >= 0) {
+    bildErzwingenUm = 0;
+    if (startPhase) logZeichnen();
+    else { etag = ""; ersterDurchlauf = true; }   // ohne ETag schickt m3dash das Bild sicher neu
+  }
   if (ersterDurchlauf || jetzt - letzterSensor >= SENSOR_SEKUNDEN * 1000UL) {
     letzterSensor = jetzt;
     sensorSenden();
